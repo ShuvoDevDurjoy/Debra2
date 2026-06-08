@@ -1,6 +1,6 @@
 #version 330 core
 
-layout (lines) in;
+layout (triangles) in;
 layout (triangle_strip, max_vertices = 4) out;
 
 uniform float uProgress;
@@ -12,7 +12,6 @@ uniform vec2 uViewportSize;
 uniform int vertexCount;
 uniform int u_layer;
 uniform float uMiterLimit = 2.0;
-uniform int uStrokeJoinStyle = 0;  // 0=MITER, 1=BEVAL, 2=ROUND
 
 out vec2 perpControl;
 out vec2 prepStart;
@@ -21,129 +20,189 @@ out vec2 pCurrent;
 out float pProgress;
 out float progress;
 out float stroke_width;
-flat out int vertexId;
 out vec3 outColor;
 
-uniform float user_bezier_always = 0.0;
+out vec2 miterCut0;
+out vec2 miterCut1;
+out vec2 bevelDir0;
+out vec2 bevelDir1;
+out float isCap0;
+out float isCap1;
 
 in VS_OUT{
     vec3 cp;
     vec3 pP;
     vec3 nP;
     vec3 color;
+    vec2 tileCoord;
+    float capMarker;
 } gs_in[];
 
 flat in int vId[];
 
-vec3 norm3(vec3 v){
-    float len = length(v);
-    if(len < 1e-3) return vec3(0,0,0);
-    return v / len;
-}
-
-vec2 norm2(vec2 v){
-    float len = length(v);
-    if(len < 1e-3) return vec2(0,0);
-    return v / len;
-}
-
 void main()
 {
-    if(uProgress <= 0.01) return;
+    // Points for current segment: P0 (Anchor), Pc (Control), P1 (Anchor)
+    vec3 P0 = gs_in[0].cp;
+    vec3 Pc = gs_in[1].cp;
+    vec3 P1 = gs_in[2].cp;
 
-    float prevProg = float(vId[0]) / float(vertexCount - 1);
-    float nextProg = float(vId[1]) / float(vertexCount - 1);
-    if(uProgress <= prevProg) return;
-    progress = clamp((uProgress - prevProg)/(nextProg - prevProg), 0.0, 1.0);
-    
-    // 1. Calculate directions in Object Space
-    vec3 v0 = gs_in[0].cp;
-    vec3 v1 = gs_in[1].cp;
-    vec3 vP = gs_in[0].pP;
-    vec3 vN = gs_in[1].nP;
+    // We form an oriented bounding box based on the direction from P0 to P1
+    vec2 dirVec = P1.xy - P0.xy;
+    float len = length(dirVec);
+    vec2 dirX;
+    vec2 dirY;
+    if (len < 1e-6) {
+        dirX = vec2(1.0, 0.0);
+        dirY = vec2(0.0, 1.0);
+    } else {
+        dirX = dirVec / len;
+        dirY = vec2(-dirX.y, dirX.x);
+    }
 
-    bool isStart = length(gs_in[0].cp - gs_in[0].pP) < 1e-5;
-    bool isEnd   = length(gs_in[1].cp - gs_in[1].nP) < 1e-5;
+    // Determine the U,V extents of the anchor and control points
+    float u0 = dot(P0.xy, dirX);
+    float v0 = dot(P0.xy, dirY);
 
-    vec3 d1 = norm3(v1 - v0);
-    vec3 d0 = isStart ? d1 : norm3(v0 - vP);
-    vec3 d2 = isEnd   ? d1 : norm3(vN - v1);
+    float uc = dot(Pc.xy, dirX);
+    float vc = dot(Pc.xy, dirY);
 
-    // 2. Perpendiculars in Object Space (assuming XY plane)
-    vec3 perp0 = vec3(-d0.y, d0.x, 0.0);
-    vec3 perp1 = vec3(-d1.y, d1.x, 0.0);
-    vec3 perp2 = vec3(-d2.y, d2.x, 0.0);
+    float u1 = dot(P1.xy, dirX);
+    float v1 = dot(P1.xy, dirY);
 
-    // 3. Miter logic in Object Space
-    vec3 miterStart = isStart ? perp1 : norm3(perp0 + perp1);
-    vec3 miterEnd   = isEnd   ? perp1 : norm3(perp1 + perp2);
-    
-    float miterScaleStart = isStart ? 1.0 : 1.0 / max(abs(dot(miterStart, perp1)), 0.25);
-    float miterScaleEnd   = isEnd   ? 1.0 : 1.0 / max(abs(dot(miterEnd, perp1)), 0.25);
-    
-    miterScaleStart = min(miterScaleStart, uMiterLimit);
-    miterScaleEnd   = min(miterScaleEnd,   uMiterLimit);
+    float minU = min(u0, min(uc, u1));
+    float maxU = max(u0, max(uc, u1));
+    float minV = min(v0, min(vc, v1));
+    float maxV = max(v0, max(vc, v1));
 
-    float halfW = u_line_width * 0.5;
-    
-    // We'll use a fixed object-space width for the "paper" look.
-    // If you want it to behave like the old version (pixel-constant), 
-    // you'd need to scale halfW by a distance factor, but let's keep it 
-    // strictly object-space for true "sheet of paper" behavior.
-    float objHalfW = halfW * 0.1; // Scale down for object space units
+    // Neighbor points for joins
+    vec3 P0_prev = gs_in[0].pP;
+    vec3 Pc_prev = gs_in[1].pP;
+    vec3 P1_prev = gs_in[2].pP;
+    vec3 P0_next = gs_in[0].nP;
+    vec3 Pc_next = gs_in[1].nP;
+    vec3 P1_next = gs_in[2].nP;
 
-    // 4. Bezier/Miter expansion in Object Space
-    vec3 offsetStart = miterStart * (objHalfW * miterScaleStart);
-    vec3 offsetEnd   = miterEnd   * (objHalfW * miterScaleEnd);
+    bool connectedStart = length(P1_prev.xy - P0.xy) < 0.001;
+    bool connectedEnd = length(P0_next.xy - P1.xy) < 0.001;
 
-    vec3 p0_obj = v0 - offsetStart;
-    vec3 p1_obj = v0 + offsetStart;
-    vec3 p2_obj = v1 - offsetEnd;
-    vec3 p3_obj = v1 + offsetEnd;
+    // Use C++ cap markers plus direct segment connectivity checks.
+    isCap0 = (gs_in[0].capMarker > 0.5 || !connectedStart) ? 1.0 : 0.0;
+    isCap1 = (gs_in[2].capMarker > 0.5 || !connectedEnd) ? 1.0 : 0.0;
 
-    // Project to Clip Space
-    mat4 pvm = projection * view * model;
+    // Calculate tangent vectors for bisector computation
+    vec2 T_in0;
+    float len_in0 = length(P0.xy - Pc_prev.xy);
+    if(len_in0 < 1e-4) T_in0 = dirX; // dummy
+    else T_in0 = (P0.xy - Pc_prev.xy) / len_in0;
 
-    // Bezier control logic (pCurrent etc)
-    float segLen = length(v1 - v0);
-    prepStart = vec2(0.0, 0.0);
-    prevEnd = vec2(segLen, 0.0);
+    vec2 T_out0;
+    float len_out0 = length(Pc.xy - P0.xy);
+    if(len_out0 < 1e-4) T_out0 = dirX; // dummy
+    else T_out0 = (Pc.xy - P0.xy) / len_out0;
+
+    vec2 T_in1;
+    float len_in1 = length(P1.xy - Pc.xy);
+    if(len_in1 < 1e-4) T_in1 = dirX; // dummy
+    else T_in1 = (P1.xy - Pc.xy) / len_in1;
+
+    vec2 T_out1;
+    float len_out1 = length(Pc_next.xy - P1.xy);
+    if(len_out1 < 1e-4) T_out1 = dirX; // dummy
+    else T_out1 = (Pc_next.xy - P1.xy) / len_out1;
+
+    miterCut0 = T_in0 + T_out0;
+    if (length(miterCut0) < 1e-4) miterCut0 = T_out0; // Parallel opposite lines
+
+    miterCut1 = T_in1 + T_out1;
+    if (length(miterCut1) < 1e-4) miterCut1 = T_in1;
+
+    bevelDir0 = T_in0 - T_out0;
+    if (length(bevelDir0) < 1e-4) bevelDir0 = vec2(0.0);
+    else bevelDir0 = normalize(bevelDir0);
+
+    bevelDir1 = T_in1 - T_out1;
+    if (length(bevelDir1) < 1e-4) bevelDir1 = vec2(0.0);
+    else bevelDir1 = normalize(bevelDir1);
+
+    float cosTheta0 = dot(T_in0, T_out0);
+    // Correct miter length: objHalfW / sin(inner_angle/2) = objHalfW / cos(theta/2)
+    float cosHalf0 = sqrt(max(0.0, (1.0 + cosTheta0) / 2.0));
+    float mLength0 = (isCap0 > 0.5) ? 1.0 : min(1.0 / max(cosHalf0, 0.01), 100.0); // Safety clamp to avoid infinite OBB
+
+    float cosTheta1 = dot(T_in1, T_out1);
+    float cosHalf1 = sqrt(max(0.0, (1.0 + cosTheta1) / 2.0));
+    float mLength1 = (isCap1 > 0.5) ? 1.0 : min(1.0 / max(cosHalf1, 0.01), 100.0);
+
+    float objHalfW = u_line_width * 0.05;
     stroke_width = objHalfW;
-    perpControl = vec2(segLen * 0.5, 0.0); // Simplified flat control for now
 
-    // Emit vertices
-    // Apply a tiny Z-offset based on layer and a stroke bias to prevent Z-fighting
-    float zBias = float(u_layer) * 0.001 + 0.0001; 
+    // Expand bounding box by ample margin covering dynamic miter distance
+    float maxExpansion = min(max(mLength0, mLength1), uMiterLimit);
+    float R = objHalfW * maxExpansion + objHalfW * 2.0;
 
-    // p0
-    vec3 local = p0_obj - v0;
-    pCurrent = vec2(dot(local, d1), dot(local, perp1));
-    pProgress = 0.0; outColor = gs_in[0].color;
-    gl_Position = pvm * vec4(p0_obj, 1.0);
-    gl_Position.z -= zBias * gl_Position.w; // Push forward in NDC
-    EmitVertex();
+    minU -= R;
+    maxU += R;
+    minV -= R;
+    maxV += R;
 
-    // p1
-    local = p1_obj - v0;
-    pCurrent = vec2(dot(local, d1), dot(local, perp1));
-    pProgress = 0.0; outColor = gs_in[0].color;
-    gl_Position = pvm * vec4(p1_obj, 1.0);
+    // Create 4 corners of the Quad in XY plane
+    vec2 c0 = dirX * minU + dirY * minV; // Bottom-Left
+    vec2 c1 = dirX * maxU + dirY * minV; // Bottom-Right
+    vec2 c2 = dirX * minU + dirY * maxV; // Top-Left
+    vec2 c3 = dirX * maxU + dirY * maxV; // Top-Right
+
+    mat4 pvm = projection * view * model;
+    float zBias = float(u_layer) * 0.001 + 0.0001;
+
+    // Assign uniform segment variables
+    prepStart = P0.xy;
+    perpControl = Pc.xy;
+    prevEnd = P1.xy;
+    progress = uProgress;
+
+    // Emulate progress along segment by interpolating along the u axis (dirX)
+    int segmentIndex = vId[0] / 3;
+    int segmentCount = max(1, vertexCount / 3);
+    float startProg = float(segmentIndex) / float(segmentCount);
+    float endProg = float(segmentIndex + 1) / float(segmentCount);
+
+    // If len == 0, safe division handles it, but let's be explicitly safe:
+    float lenSafe = max(len, 1e-6);
+    float pProgC02 = startProg + clamp((minU - u0) / lenSafe, 0.0, 1.0) * (endProg - startProg);
+    float pProgC13 = startProg + clamp((maxU - u0) / lenSafe, 0.0, 1.0) * (endProg - startProg);
+
+    float depthZ = P0.z;
+
+    // Vertex 0 : Top-Left
+    pCurrent = c2;
+    pProgress = pProgC02;
+    outColor = gs_in[0].color; // base color on Left
+    gl_Position = pvm * vec4(c2, depthZ, 1.0);
     gl_Position.z -= zBias * gl_Position.w;
     EmitVertex();
 
-    // p2
-    local = p2_obj - v0;
-    pCurrent = vec2(dot(local, d1), dot(local, perp1));
-    pProgress = 1.0; outColor = gs_in[1].color;
-    gl_Position = pvm * vec4(p2_obj, 1.0);
+    // Vertex 1 : Bottom-Left
+    pCurrent = c0;
+    pProgress = pProgC02;
+    outColor = gs_in[0].color;
+    gl_Position = pvm * vec4(c0, depthZ, 1.0);
     gl_Position.z -= zBias * gl_Position.w;
     EmitVertex();
 
-    // p3
-    local = p3_obj - v0;
-    pCurrent = vec2(dot(local, d1), dot(local, perp1));
-    pProgress = 1.0; outColor = gs_in[1].color;
-    gl_Position = pvm * vec4(p3_obj, 1.0);
+    // Vertex 2 : Top-Right
+    pCurrent = c3;
+    pProgress = pProgC13;
+    outColor = gs_in[2].color; // base color on Right
+    gl_Position = pvm * vec4(c3, depthZ, 1.0);
+    gl_Position.z -= zBias * gl_Position.w;
+    EmitVertex();
+
+    // Vertex 3 : Bottom-Right
+    pCurrent = c1;
+    pProgress = pProgC13;
+    outColor = gs_in[2].color;
+    gl_Position = pvm * vec4(c1, depthZ, 1.0);
     gl_Position.z -= zBias * gl_Position.w;
     EmitVertex();
 

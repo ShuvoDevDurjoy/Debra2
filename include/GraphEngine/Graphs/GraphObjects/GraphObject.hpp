@@ -73,6 +73,7 @@ public:
     std::vector<glm::vec3> stroke_current_points;
     std::vector<glm::vec3> stroke_next_points;
     std::vector<glm::vec3> stroke_color_array;
+    std::vector<float> stroke_cap_markers;  // 1.0 = endpoint (cap), 0.0 = continuous (joint)
 
     // contains points to draw the fill
     std::vector<glm::vec3> current_fill_points;
@@ -162,6 +163,7 @@ public:
     void start_bezier_path(glm::vec3 start_point) override;
     void add_cubic_bezier_curve_to(glm::vec3 control1, glm::vec3 control2, glm::vec3 end_anchor) override;
     void add_quadratic_bezier_curve_to(glm::vec3 control, glm::vec3 end_anchor) override;
+    void add_quadratic(glm::vec3 p1, glm::vec3 p2, glm::vec3 p3);
     void add_line_to(glm::vec3 end_anchor) override;
     void close_path();
     void build_points_from_bezier() override;

@@ -33,29 +33,29 @@ class Circle : public GraphObject
 
         void generatePoints() override
         {
-            // Magic number for a bezier circle approximation
-            float k = 0.552284749831f * radius;
-
             glm::vec3 c = glm::vec3(centerX, centerY, centerZ);
+            const int segment_count = 16;
+            const float angle_step = glm::two_pi<float>() / segment_count;
 
-            // Right point
-            glm::vec3 r = c + glm::vec3(radius, 0, centerZ);
-            // Top point
-            glm::vec3 t = c + glm::vec3(0, radius, centerZ);
-            // Left point
-            glm::vec3 l = c + glm::vec3(-radius, 0, centerZ);
-            // Bottom point
-            glm::vec3 b = c + glm::vec3(0, -radius, centerZ);
+            glm::vec3 first = c + glm::vec3(radius, 0, 0);
+            start_bezier_path(first);
 
-            start_bezier_path(r);
-            // Right to Top
-            add_cubic_bezier_curve_to(r + glm::vec3(0, k, 0), t + glm::vec3(k, 0, 0), t);
-            // Top to Left
-            add_cubic_bezier_curve_to(t + glm::vec3(-k, 0, 0), l + glm::vec3(0, k, 0), l);
-            // Left to Bottom
-            add_cubic_bezier_curve_to(l + glm::vec3(0, -k, 0), b + glm::vec3(-k, 0, 0), b);
-            // Bottom to Right
-            add_cubic_bezier_curve_to(b + glm::vec3(k, 0, 0), r + glm::vec3(0, -k, 0), r);
+            for (int i = 0; i < segment_count; ++i)
+            {
+                float a0 = i * angle_step;
+                float a1 = (i + 1) * angle_step;
+                float am = (a0 + a1) * 0.5f;
+
+                glm::vec3 control = c + glm::vec3(
+                                             radius * std::cos(am) / std::cos(angle_step * 0.5f),
+                                             radius * std::sin(am) / std::cos(angle_step * 0.5f),
+                                             0);
+
+                glm::vec3 end = (i == segment_count - 1)
+                                    ? first
+                                    : c + glm::vec3(radius * std::cos(a1), radius * std::sin(a1), 0);
+                add_quadratic_bezier_curve_to(control, end);
+            }
 
             setDimension(centerX - radius, centerX + radius, centerY - radius, centerY + radius);
         }

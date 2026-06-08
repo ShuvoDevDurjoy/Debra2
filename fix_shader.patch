@@ -1,0 +1,19 @@
+--- shaders/quadratic_shaders/geometry.gs
++++ shaders/quadratic_shaders/geometry.gs
+@@ -106,14 +106,14 @@
+     float cosTheta0 = dot(T_in0, T_out0);
+     // Correct miter length: objHalfW / sin(inner_angle/2) = objHalfW / cos(theta/2)
+     float cosHalf0 = sqrt(max(0.0, (1.0 + cosTheta0) / 2.0));
+-    float mLength0 = (isCap0 > 0.5) ? 1.0 : (1.0 / max(cosHalf0, 0.01));
++    float mLength0 = (isCap0 > 0.5) ? 1.0 : min(1.0 / max(cosHalf0, 0.01), max(uMiterLimit, 2.0));
+ 
+     float cosTheta1 = dot(T_in1, T_out1);
+     float cosHalf1 = sqrt(max(0.0, (1.0 + cosTheta1) / 2.0));
+-    float mLength1 = (isCap1 > 0.5) ? 1.0 : (1.0 / max(cosHalf1, 0.01));
++    float mLength1 = (isCap1 > 0.5) ? 1.0 : min(1.0 / max(cosHalf1, 0.01), max(uMiterLimit, 2.0));
+ 
+     float objHalfW = u_line_width * 0.05; 
+     stroke_width = objHalfW;
+     
+     // Expand bounding box by ample margin covering dynamic miter distance
+     float maxExpansion = max(mLength0, mLength1);
