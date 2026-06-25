@@ -56,19 +56,27 @@ void GraphObject::drawStroke(float dt)
         counts.reserve(point_sub_path_ranges.size());
         for (const auto &[first, count] : point_sub_path_ranges)
         {
+            int cubic_count = count - (count % 4);
+            if (cubic_count <= 0)
+                continue;
             firsts.push_back(static_cast<GLint>(first));
-            counts.push_back(static_cast<GLsizei>(count));
+            counts.push_back(static_cast<GLsizei>(cubic_count));
         }
 
-        glMultiDrawArrays(GL_TRIANGLES,
-                          firsts.data(),
-                          counts.data(),
-                          static_cast<GLsizei>(firsts.size()));
+        if (!firsts.empty())
+        {
+            glMultiDrawArrays(GL_LINES_ADJACENCY,
+                              firsts.data(),
+                              counts.data(),
+                              static_cast<GLsizei>(firsts.size()));
+        }
     }
     else
     {
         // Single continuous path (or non-bezier path)
-        glDrawArrays(GL_TRIANGLES, drawStart, getSize());
+        int cubic_count = getSize() - (getSize() % 4);
+        if (cubic_count > 0)
+            glDrawArrays(GL_LINES_ADJACENCY, drawStart, cubic_count);
     }
 }
 
@@ -183,56 +191,86 @@ void GraphObject::InitSubObject()
 
 void GraphObject::setStrokeData()
 {
-    int size = points.size();
-    if(size == 0) return;
+    if (bezier_points.empty()) return;
 
-    stroke_prev_points.clear();
-    stroke_current_points.clear();
-    stroke_next_points.clear();
-    stroke_cap_markers.clear();
-
-    stroke_current_points = points;
-
-    if (point_sub_path_ranges.empty())
-    {
-        point_sub_path_ranges.push_back({0, size - (size % 3)});
+    // Build sorted sub-path start indices from bezier_sub_path_starts
+    std::vector<int> sorted_starts;
+    sorted_starts.push_back(0);
+    for (int idx : bezier_sub_path_starts) {
+        if (idx > 0 && idx < (int)bezier_points.size())
+            sorted_starts.push_back(idx);
     }
+    std::sort(sorted_starts.begin(), sorted_starts.end());
+    sorted_starts.erase(std::unique(sorted_starts.begin(), sorted_starts.end()), sorted_starts.end());
+    sorted_starts.push_back((int)bezier_points.size()); // sentinel
 
-    stroke_prev_points.resize(size);
-    stroke_next_points.resize(size);
-    stroke_cap_markers.resize(size, 0.0f);
+    stroke_vertices.clear();
+    point_sub_path_ranges.clear();
 
-    for (const auto &[range_first, range_count] : point_sub_path_ranges)
-    {
-        int first = range_first;
-        int count = range_count - (range_count % 3);
-        int segment_count = count / 3;
-        if (segment_count <= 0)
-            continue;
+    for (int s = 0; s + 1 < (int)sorted_starts.size(); ++s) {
+        int beg = sorted_starts[s];
+        int end = sorted_starts[s + 1];
+        int num_bp = end - beg;
+        if (num_bp < 4) continue;
 
-        bool is_closed = segment_count > 1 &&
-                         glm::distance(points[first], points[first + count - 1]) < 0.001f;
+        int num_segments = (num_bp - 1) / 3;
+        if (num_segments <= 0) continue;
 
-        for (int seg = 0; seg < segment_count; ++seg)
-        {
-            int current = first + seg * 3;
-            int prev_seg = (seg == 0) ? (is_closed ? segment_count - 1 : 0) : seg - 1;
-            int next_seg = (seg == segment_count - 1) ? (is_closed ? 0 : segment_count - 1) : seg + 1;
+        int sub_path_first = (int)stroke_vertices.size();
 
-            int prev = first + prev_seg * 3;
-            int next = first + next_seg * 3;
+        // Check if this sub-path is closed (last anchor == first anchor)
+        bool is_closed = num_segments > 1 &&
+            glm::distance(bezier_points[beg], bezier_points[beg + num_segments * 3]) < 0.001f;
 
-            for (int k = 0; k < 3; ++k)
-            {
-                stroke_prev_points[current + k] = points[prev + k];
-                stroke_next_points[current + k] = points[next + k];
-            }
+        for (int seg = 0; seg < num_segments; ++seg) {
+            int ci = beg + seg * 3; // current segment start in bezier_points
+
+            glm::vec3 P0 = bezier_points[ci];
+            glm::vec3 C1 = bezier_points[ci + 1];
+            glm::vec3 C2 = bezier_points[ci + 2];
+            glm::vec3 P1 = bezier_points[ci + 3];
+
+            // Previous segment control points
+            int prev_seg = (seg == 0) ? (is_closed ? num_segments - 1 : 0) : seg - 1;
+            int pi = beg + prev_seg * 3;
+            glm::vec3 prevP0 = bezier_points[pi];
+            glm::vec3 prevC1 = bezier_points[pi + 1];
+            glm::vec3 prevC2 = bezier_points[pi + 2];
+            glm::vec3 prevP1 = bezier_points[pi + 3];
+
+            // Next segment control points
+            int next_seg = (seg == num_segments - 1) ? (is_closed ? 0 : num_segments - 1) : seg + 1;
+            int ni = beg + next_seg * 3;
+            glm::vec3 nextP0 = bezier_points[ni];
+            glm::vec3 nextC1 = bezier_points[ni + 1];
+            glm::vec3 nextC2 = bezier_points[ni + 2];
+            glm::vec3 nextP1 = bezier_points[ni + 3];
+
+            // Emit 4 StrokeVertices: P0, C1, C2, P1
+            // Each carries the full prev/next segment in its slots
+            StrokeVertex sv[4];
+            sv[0] = { P0, prevP0, nextP0, glm::vec3(1.0f), 0.0f };
+            sv[1] = { C1, prevC1, nextC1, glm::vec3(1.0f), 0.0f };
+            sv[2] = { C2, prevC2, nextC2, glm::vec3(1.0f), 0.0f };
+            sv[3] = { P1, prevP1, nextP1, glm::vec3(1.0f), 0.0f };
 
             if (!is_closed && seg == 0)
-                stroke_cap_markers[current] = 1.0f;
-            if (!is_closed && seg == segment_count - 1)
-                stroke_cap_markers[current + 2] = 1.0f;
+                sv[0].capMarker = 1.0f;
+            if (!is_closed && seg == num_segments - 1)
+                sv[3].capMarker = 1.0f;
+
+            for (int k = 0; k < 4; ++k)
+                stroke_vertices.push_back(sv[k]);
         }
+
+        int sub_path_count = num_segments * 4;
+        point_sub_path_ranges.push_back({sub_path_first, sub_path_count});
+    }
+
+    // Also generate subdivided points for fill and dimensions
+    if (is_bezier_path && bezier_dirty) {
+        subdivide_bezier_curves();
+        bezier_dirty = false;
     }
 
     stroke_dirty = false;
@@ -357,21 +395,20 @@ void GraphObject::setFillData()
 
 void GraphObject::applyColorToVertex()
 {
-    int n = getPointsSize();
-    stroke_color_array.resize(n);
-
-    // std::cout << "Graph Color size is: " << colors.size() << std::endl;
+    int n = (int)stroke_vertices.size();
+    if (n == 0) return;
 
     if (colors.empty())
     {
-        colors = {
-            GraphColor()};
+        colors = { GraphColor() };
     }
 
     if (colors.size() == 1 || n <= 1)
     {
         glm::vec3 color(colors[0].RED, colors[0].GREEN, colors[0].BLUE);
-        std::fill(stroke_color_array.begin(), stroke_color_array.end(), color);
+        for (auto& v : stroke_vertices) {
+            v.color = color;
+        }
         return;
     }
 
@@ -379,7 +416,7 @@ void GraphObject::applyColorToVertex()
 
     for (int i = 0; i < n; ++i)
     {
-        float t = float(i) / float(n - 1); // 0 → 1 across vertices
+        float t = float(i) / float(n - 1);
 
         float segmentF = t * segments;
         int segment = std::min(int(segmentF), segments - 1);
@@ -389,14 +426,11 @@ void GraphObject::applyColorToVertex()
         const auto &c0 = colors[segment];
         const auto &c1 = colors[segment + 1];
 
-        stroke_color_array[i] = glm::vec3(
+        stroke_vertices[i].color = glm::vec3(
             glm::mix(c0.RED, c1.RED, localT),
             glm::mix(c0.GREEN, c1.GREEN, localT),
             glm::mix(c0.BLUE, c1.BLUE, localT));
     }
-
-    // std::cout << "Graph size: " << getPointsSize() << std::endl;
-    // std::cout << "Stroke color array size: " << stroke_color_array.size() << std::endl;
 }
 
 void GraphObject::applyUpdaterFunction(float dt)
@@ -457,10 +491,6 @@ void GraphObject::makeSmooth()
 
 void GraphObject::UpdateGraphWithFunction(float dt)
 {
-    stroke_current_points.clear();
-    stroke_prev_points.clear();
-    stroke_next_points.clear();
-
     applyUpdaterFunction(dt);
     setStrokeData();
     applyColorToVertex();
@@ -479,64 +509,31 @@ void GraphObject::uploadStrokeDataToShader()
 {
     if (StrokeVAO == 0) return;
 
-    size_t n = getPointsSize();
-    size_t buffer_size = n * sizeof(glm::vec3);
-    size_t tile_buffer_size = n * sizeof(glm::vec2);
-    size_t cap_buffer_size = n * sizeof(float);
+    size_t buffer_size = stroke_vertices.size() * sizeof(StrokeVertex);
 
     glBindVertexArray(StrokeVAO);
     glBindBuffer(GL_ARRAY_BUFFER, StrokeVBO);
+    glBufferData(GL_ARRAY_BUFFER, buffer_size, stroke_vertices.data(), GL_DYNAMIC_DRAW);
 
-    // Total buffer: current (vec3) + prev (vec3) + next (vec3) + color (vec3) + tile (vec2) + cap (float)
-    size_t total_buffer_size = 4 * buffer_size + tile_buffer_size + cap_buffer_size;
-    glBufferData(GL_ARRAY_BUFFER, total_buffer_size, NULL, GL_DYNAMIC_DRAW);
-
-    glBufferSubData(GL_ARRAY_BUFFER, 0, buffer_size, stroke_current_points.data());
-    glBufferSubData(GL_ARRAY_BUFFER, buffer_size, buffer_size, stroke_prev_points.data());
-    glBufferSubData(GL_ARRAY_BUFFER, 2 * buffer_size, buffer_size, stroke_next_points.data());
-    glBufferSubData(GL_ARRAY_BUFFER, 3 * buffer_size, buffer_size, stroke_color_array.data());
-
-    // Upload tile coordinates
-    std::vector<glm::vec2> tileCoords;
-    tileCoords.reserve(n);
-    for (size_t i = 0; i < n; ++i) {
-        size_t tri_idx = i % 3;
-        if (tri_idx == 0) {
-            tileCoords.push_back(glm::vec2(0.0f, 0.0f));
-        } else if (tri_idx == 1) {
-            tileCoords.push_back(glm::vec2(0.5f, 0.0f));
-        } else {
-            tileCoords.push_back(glm::vec2(1.0f, 1.0f));
-        }
-    }
-    glBufferSubData(GL_ARRAY_BUFFER, 4 * buffer_size, tile_buffer_size, tileCoords.data());
-
-    // Upload cap markers
-    glBufferSubData(GL_ARRAY_BUFFER, 4 * buffer_size + tile_buffer_size, cap_buffer_size, stroke_cap_markers.data());
-
-    // Attribute 0: currentPos
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(glm::vec3), (void *)0);
+    // Attribute 0: position
     glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(StrokeVertex), (void*)offsetof(StrokeVertex, position));
 
-    // Attribute 1: prevPoint
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(glm::vec3), (void *)(buffer_size));
+    // Attribute 1: prevPos
     glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(StrokeVertex), (void*)offsetof(StrokeVertex, prevPos));
 
-    // Attribute 2: nextPoint
-    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(glm::vec3), (void *)(2 * buffer_size));
+    // Attribute 2: nextPos
     glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(StrokeVertex), (void*)offsetof(StrokeVertex, nextPos));
 
     // Attribute 3: color
-    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(glm::vec3), (void *)(3 * buffer_size));
     glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(StrokeVertex), (void*)offsetof(StrokeVertex, color));
 
-    // Attribute 4: tileCoord
-    glVertexAttribPointer(4, 2, GL_FLOAT, GL_FALSE, sizeof(glm::vec2), (void *)(4 * buffer_size));
+    // Attribute 4: capMarker
     glEnableVertexAttribArray(4);
-
-    // Attribute 5: capMarker
-    glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, sizeof(float), (void *)(4 * buffer_size + tile_buffer_size));
-    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, sizeof(StrokeVertex), (void*)offsetof(StrokeVertex, capMarker));
 
     stroke_data_initialized = true;
 }
@@ -571,7 +568,7 @@ void GraphObject::setDimension(float minX, float maxX, float minY, float maxY, f
 void GraphObject::updateStrokePoints()
 {
     glm::vec3 scalePivot = glm::vec3(x, y, 0) + glm::vec3(0, -height / 2, 0);
-                                                                                                                                                                                                                        glm::vec3 scales(scale_x, scale_y, scale_z);
+    glm::vec3 scales(scale_x, scale_y, scale_z);
 
     glm::vec3 rotRad = glm::radians(rotation_vec);
 
@@ -580,27 +577,24 @@ void GraphObject::updateStrokePoints()
     R = glm::rotate(R, rotRad.y, glm::vec3(0, 1, 0));
     R = glm::rotate(R, rotRad.x, glm::vec3(1, 0, 0));
 
+    auto transformPoint = [&](glm::vec3 p) -> glm::vec3 {
+        p -= scalePivot;
+        p *= scales;
+        p += scalePivot;
+        glm::vec4 hp = glm::vec4(p - rotation_pivot, 1.0f);
+        hp = R * hp;
+        p = glm::vec3(hp) + rotation_pivot;
+        p += translate;
+        return p;
+    };
+
     float minx = FLT_MAX, maxX = -FLT_MAX;
     float minY = FLT_MAX, maxY = -FLT_MAX;
     float minZ = FLT_MAX, maxZ = -FLT_MAX;
 
     for (int i = 0; i < (int)points.size(); ++i)
     {
-        glm::vec3 p = points[i];
-
-        // ---- scale ----
-        p -= scalePivot;
-        p *= scales;
-        p += scalePivot;
-
-        // ---- rotate around pivot ----
-        glm::vec4 hp = glm::vec4(p - rotation_pivot, 1.0f);
-        hp = R * hp;
-        p = glm::vec3(hp) + rotation_pivot;
-
-        // ---- translate ----
-        p += translate;
-
+        glm::vec3 p = transformPoint(points[i]);
         points[i] = p;
 
         minx = std::min(minx, p.x);
@@ -611,7 +605,22 @@ void GraphObject::updateStrokePoints()
         maxZ = std::max(maxZ, p.z);
     }
 
-    setDimension(minx, maxX, minY, maxY, minZ, maxZ);
+    // Also transform bezier_points so stroke rendering stays in sync
+    for (int i = 0; i < (int)bezier_points.size(); ++i)
+    {
+        glm::vec3 p = transformPoint(bezier_points[i]);
+        bezier_points[i] = p;
+
+        minx = std::min(minx, p.x);
+        maxX = std::max(maxX, p.x);
+        minY = std::min(minY, p.y);
+        maxY = std::max(maxY, p.y);
+        minZ = std::min(minZ, p.z);
+        maxZ = std::max(maxZ, p.z);
+    }
+
+    if (minx < FLT_MAX)
+        setDimension(minx, maxX, minY, maxY, minZ, maxZ);
 }
 
 void GraphObject::updateFillPoints()
@@ -1052,25 +1061,27 @@ void GraphObject::add_cubic_bezier_curve_to(glm::vec3 control1, glm::vec3 contro
     if (bezier_points.empty())
         start_bezier_path(glm::vec3(0, 0, 0));
 
-    glm::vec3 start_anchor = bezier_points.back();
-    glm::vec3 quadratic_control = 0.25f * start_anchor + 0.375f * (control1 + control2) + 0.25f * end_anchor;
-    add_quadratic_bezier_curve_to(quadratic_control, end_anchor);
+    add_cubic_segment(bezier_points.back(), control1, control2, end_anchor);
 }
 
-void GraphObject::add_quadratic(glm::vec3 p1, glm::vec3 p2, glm::vec3 p3){
+void GraphObject::add_cubic_segment(glm::vec3 p0, glm::vec3 c1, glm::vec3 c2, glm::vec3 p1)
+{
     if (point_sub_path_ranges.empty())
     {
         bezier_sub_path_starts.push_back(static_cast<int>(bezier_points.size()));
-        bezier_points.push_back(p1);
+        bezier_points.push_back(p0);
         point_sub_path_ranges.push_back({static_cast<int>(points.size()), 0});
     }
 
+    points.push_back(p0);
+    points.push_back(c1);
+    points.push_back(c2);
     points.push_back(p1);
-    points.push_back(p2);
-    points.push_back(p3);
 
-    bezier_points.push_back(p3);
-    point_sub_path_ranges.back().second += 3;
+    bezier_points.push_back(c1);
+    bezier_points.push_back(c2);
+    bezier_points.push_back(p1);
+    point_sub_path_ranges.back().second += 4;
     stroke_dirty = true;
 }
 
@@ -1079,7 +1090,10 @@ void GraphObject::add_quadratic_bezier_curve_to(glm::vec3 control, glm::vec3 end
     if (bezier_points.empty())
         start_bezier_path(glm::vec3(0, 0, 0));
 
-    add_quadratic(bezier_points.back(), control, end_anchor);
+    glm::vec3 start_anchor = bezier_points.back();
+    glm::vec3 control1 = start_anchor + (2.0f / 3.0f) * (control - start_anchor);
+    glm::vec3 control2 = end_anchor + (2.0f / 3.0f) * (control - end_anchor);
+    add_cubic_segment(start_anchor, control1, control2, end_anchor);
 }
 
 void GraphObject::add_line_to(glm::vec3 end_anchor)
@@ -1088,7 +1102,9 @@ void GraphObject::add_line_to(glm::vec3 end_anchor)
         start_bezier_path(glm::vec3(0, 0, 0));
 
     glm::vec3 start_anchor = bezier_points.back();
-    add_quadratic(start_anchor, (start_anchor + end_anchor) * 0.5f, end_anchor);
+    glm::vec3 control1 = start_anchor + (1.0f / 3.0f) * (end_anchor - start_anchor);
+    glm::vec3 control2 = start_anchor + (2.0f / 3.0f) * (end_anchor - start_anchor);
+    add_cubic_segment(start_anchor, control1, control2, end_anchor);
 }
 
 void GraphObject::subdivide_bezier_curves()
@@ -1118,9 +1134,16 @@ void GraphObject::setAllBezierPoints(const std::vector<glm::vec3> &pts)
     {
         is_bezier_path = true;
         bezier_sub_path_starts.push_back(0);
-        point_sub_path_ranges.push_back({0, static_cast<int>(points.size() - (points.size() % 3))});
-        for (size_t i = 2; i < points.size(); i += 3)
-            bezier_points.push_back(points[i]);
+        int count = static_cast<int>(points.size() - (points.size() % 4));
+        point_sub_path_ranges.push_back({0, count});
+
+        bezier_points.push_back(points[0]);
+        for (int i = 0; i + 3 < count; i += 4)
+        {
+            bezier_points.push_back(points[i + 1]);
+            bezier_points.push_back(points[i + 2]);
+            bezier_points.push_back(points[i + 3]);
+        }
     }
 
     stroke_dirty = true;

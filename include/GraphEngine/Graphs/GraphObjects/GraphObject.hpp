@@ -52,9 +52,9 @@ public:
     std::vector<void(*)(GraphObject*, float)> updaters;
 
 public:
-    std::string vertexShaderPath = "./shaders/quadratic_shaders/vertex.vs";
-    std::string fragmentShaderPath = "./shaders/quadratic_shaders/fragment.fs";
-    std::string geometricShaderPath = "./shaders/quadratic_shaders/geometry.gs";
+    std::string vertexShaderPath = "./shaders/graph_object/stroke.vert";
+    std::string fragmentShaderPath = "./shaders/graph_object/stroke.frag";
+    std::string geometricShaderPath = "./shaders/graph_object/stroke.geom";
 
     std::string fillVertexShaderPath = "./shaders/quadratic_fill/vertex.vs";
     std::string fillFragmentShaderPath = "./shaders/quadratic_fill/fragment.fs";
@@ -66,14 +66,19 @@ public:
 
 
     std::vector<GraphColor> colors;
-    std::vector<GraphColor> stroke_colors;
-    std::vector<GraphColor> fill_colors;
-    // contains points to draw a stroke
-    std::vector<glm::vec3> stroke_prev_points;
-    std::vector<glm::vec3> stroke_current_points;
-    std::vector<glm::vec3> stroke_next_points;
-    std::vector<glm::vec3> stroke_color_array;
-    std::vector<float> stroke_cap_markers;  // 1.0 = endpoint (cap), 0.0 = continuous (joint)
+
+    // Interleaved cubic stroke vertex for GPU upload.
+    // Four vertices form one segment: P0, C1, C2, P1.
+    // prevPos/nextPos carry the matching point from the previous/next segment.
+    struct StrokeVertex {
+        glm::vec3 position;
+        glm::vec3 prevPos;
+        glm::vec3 nextPos;
+        glm::vec3 color;      // per-vertex color
+        float     capMarker;  // 1.0 = cap, 0.0 = joint
+    };
+
+    std::vector<StrokeVertex> stroke_vertices;
 
     // contains points to draw the fill
     std::vector<glm::vec3> current_fill_points;
@@ -163,7 +168,7 @@ public:
     void start_bezier_path(glm::vec3 start_point) override;
     void add_cubic_bezier_curve_to(glm::vec3 control1, glm::vec3 control2, glm::vec3 end_anchor) override;
     void add_quadratic_bezier_curve_to(glm::vec3 control, glm::vec3 end_anchor) override;
-    void add_quadratic(glm::vec3 p1, glm::vec3 p2, glm::vec3 p3);
+    void add_cubic_segment(glm::vec3 p0, glm::vec3 c1, glm::vec3 c2, glm::vec3 p1);
     void add_line_to(glm::vec3 end_anchor) override;
     void close_path();
     void build_points_from_bezier() override;

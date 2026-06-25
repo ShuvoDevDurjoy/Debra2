@@ -17,7 +17,12 @@ public:
 
     void generatePoints() override
     {
-        std::cout << "This is adding points for rect" << std::endl;
+        bezier_points.clear();
+        bezier_sub_path_starts.clear();
+        points.clear();
+        point_sub_path_ranges.clear();
+        current_fill_points.clear();
+
         float h_w = width * 0.5f;
         float h_h = height * 0.5f;
 

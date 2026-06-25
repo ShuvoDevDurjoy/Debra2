@@ -72,38 +72,41 @@ float sdBezier( in vec2 pos, in vec2 A, in vec2 B, in vec2 C )
     vec2 d = A - pos;
 
     float bb = dot(b,b);
-    if (bb < 1e-4) return sdSegment(pos, A, C);
+    float dBezier;
+    if (bb < 1e-4) {
+        dBezier = sdSegment(pos, A, C);
+    } else {
+        float kk = 1.0/bb;
+        float kx = kk * dot(a,b);
+        float ky = kk * (2.0*dot(a,a)+dot(d,b)) / 3.0;
+        float kz = kk * dot(d,a);
+        float res = 0.0;
+        float p = ky - kx*kx;
+        float p3 = p*p*p;
+        float q = kx*(2.0*kx*kx-3.0*ky) + kz;
+        float h = q*q + 4.0*p3;
+        if( h >= 0.0)
+        {
+            h = sqrt(h);
+            vec2 x = (vec2(h,-h)-q)/2.0;
+            vec2 uv = sign(x)*pow(abs(x), vec2(1.0/3.0));
+            float t = clamp(uv.x+uv.y-kx, 0.0, 1.0); // Clamped to finite curve
+            res = dot2(d + (c + b*t)*t);
+        }
+        else
+        {
+            float z = sqrt(-p);
+            float v = acos( clamp(q/(p*z*2.0), -1.0, 1.0) ) / 3.0;
+            float m = cos(v);
+            float n = sin(v)*1.732050808;
+            vec3  t = clamp(vec3(m+m,-n-m,n-m)*z-kx, 0.0, 1.0); // Clamped to finite curve
+            res = min( dot2(d+(c+b*t.x)*t.x),
+                       dot2(d+(c+b*t.y)*t.y) );
+            res = min(res,dot2(d+(c+b*t.z)*t.z));
+        }
 
-    float kk = 1.0/bb;
-    float kx = kk * dot(a,b);
-    float ky = kk * (2.0*dot(a,a)+dot(d,b)) / 3.0;
-    float kz = kk * dot(d,a);
-    float res = 0.0;
-    float p = ky - kx*kx;
-    float p3 = p*p*p;
-    float q = kx*(2.0*kx*kx-3.0*ky) + kz;
-    float h = q*q + 4.0*p3;
-    if( h >= 0.0)
-    {
-        h = sqrt(h);
-        vec2 x = (vec2(h,-h)-q)/2.0;
-        vec2 uv = sign(x)*pow(abs(x), vec2(1.0/3.0));
-        float t = clamp(uv.x+uv.y-kx, 0.0, 1.0); // Clamped to finite curve
-        res = dot2(d + (c + b*t)*t);
+        dBezier = sqrt( res );
     }
-    else
-    {
-        float z = sqrt(-p);
-        float v = acos( clamp(q/(p*z*2.0), -1.0, 1.0) ) / 3.0;
-        float m = cos(v);
-        float n = sin(v)*1.732050808;
-        vec3  t = clamp(vec3(m+m,-n-m,n-m)*z-kx, 0.0, 1.0); // Clamped to finite curve
-        res = min( dot2(d+(c+b*t.x)*t.x),
-                   dot2(d+(c+b*t.y)*t.y) );
-        res = min(res,dot2(d+(c+b*t.z)*t.z));
-    }
-
-    float dBezier = sqrt( res );
 
     // To support sharp mitered joints without extending the parabola (which diverges),
     // we explicitly calculate distance to the tangent lines extending outwards from endpoints.
@@ -111,18 +114,26 @@ float sdBezier( in vec2 pos, in vec2 A, in vec2 B, in vec2 C )
     // obtain naturally rounded caps.
     float len0 = length(B - A);
     if (len0 > 1e-6 && isCap0 < 0.5) {
-        vec2 T0 = (B - A) / len0;
-        vec2 N0 = vec2(-T0.y, T0.x);
-        if (dot(pos - A, T0) < 0.0 && length(pos - A) <= uMiterLimit * stroke_width)
-            dBezier = min(dBezier, abs(dot(pos - A, N0)));
+        float cutLen0 = length(miterCut0);
+        float mLength0 = (cutLen0 < 1e-5) ? 100.0 : 1.0 / max(cutLen0 * 0.5, 0.01);
+        if (mLength0 <= uMiterLimit) {
+            vec2 T0 = (B - A) / len0;
+            vec2 N0 = vec2(-T0.y, T0.x);
+            if (dot(pos - A, T0) < 0.0) 
+                dBezier = min(dBezier, abs(dot(pos - A, N0)));
+        }
     }
 
     float len1 = length(C - B);
     if (len1 > 1e-6 && isCap1 < 0.5) {
-        vec2 T1 = (C - B) / len1;
-        vec2 N1 = vec2(-T1.y, T1.x);
-        if (dot(pos - C, T1) > 0.0 && length(pos - C) <= uMiterLimit * stroke_width)
-            dBezier = min(dBezier, abs(dot(pos - C, N1)));
+        float cutLen1 = length(miterCut1);
+        float mLength1 = (cutLen1 < 1e-5) ? 100.0 : 1.0 / max(cutLen1 * 0.5, 0.01);
+        if (mLength1 <= uMiterLimit) {
+            vec2 T1 = (C - B) / len1;
+            vec2 N1 = vec2(-T1.y, T1.x);
+            if (dot(pos - C, T1) > 0.0) 
+                dBezier = min(dBezier, abs(dot(pos - C, N1)));
+        }
     }
 
     return dBezier;
@@ -165,17 +176,17 @@ void runMain(){
         }
     }
 
-    if (joinAlpha <= 0.01) discard;
+    if (joinAlpha <= 0.5) discard;
 
     // Main stroke rendering with smooth anti-aliasing
     float radius = stroke_width;
     float aa_width = fwidth(d);
     float alpha = smoothstep(radius + aa_width, radius - aa_width, d);
 
-    if(alpha <= 0.01) discard;
+    // if(alpha <= 0.01) discard;
 
-    // Combine all alpha contributions
-    alpha = alpha * u_stroke_opacity * pAlpha * joinAlpha;
+    // Combine all alpha contributions (joinAlpha NOT included — it's only for partitioning)
+    alpha = alpha * u_stroke_opacity * pAlpha;
 
     FragColor = vec4(outColor, alpha);
 }

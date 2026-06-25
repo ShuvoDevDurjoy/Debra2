@@ -108,7 +108,7 @@ void Renderer::renderGraphObjectStroke(GraphObject* gObj, Camera* camera, float 
     gObj->stroke_shader->setMat4("projection", projection);
 
     gObj->stroke_shader->setFloat("uProgress", gObj->progress);
-    gObj->stroke_shader->setInt("vertexCount", gObj->getSize());
+    gObj->stroke_shader->setInt("vertexCount", (int)gObj->stroke_vertices.size());
     gObj->stroke_shader->setVec3("objectColor", 0.67f, 0.67f, 0.67f);
     gObj->stroke_shader->setVec3("lightColor", 1.0f, 0.8f, 0.8f);
     gObj->stroke_shader->setVec3("lightPos", camPos.x, camPos.y, camPos.z);
@@ -125,10 +125,21 @@ void Renderer::renderGraphObjectStroke(GraphObject* gObj, Camera* camera, float 
     gObj->stroke_shader->setFloat("uMiterLimit", gObj->miter_limit);
     gObj->stroke_shader->setInt("uStrokeJoinStyle", static_cast<int>(gObj->stroke_join_style));
 
+    glEnable(GL_STENCIL_TEST);
+    // Only write to pixels where stencil hasn't been touched yet (value 0)
+    glStencilFunc(GL_EQUAL, 0, 0xFF);
+    // When writing, mark pixels with value 1
+    glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
+
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     gObj->drawStroke(dt);
+
+    // Clear stencil for the next stroke (fast way: reset to 0)
+    glStencilMask(0xFF);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glDisable(GL_STENCIL_TEST);
 }
 
 void Renderer::renderThreeDObjectFill(ThreeDObject* tObj, Camera* camera, float dt) {
