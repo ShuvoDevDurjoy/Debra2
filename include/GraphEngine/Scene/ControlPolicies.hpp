@@ -13,7 +13,7 @@ class TouchpadControlStrategy;
 class ICameraAnimatable {
 public:
     virtual ~ICameraAnimatable() = default;
-    void play(CameraAnimation* camera_animation, float start_time, float duration);
+    void play_cm(CameraAnimation* camera_animation, float start_time, float duration);
 };
 
 /**

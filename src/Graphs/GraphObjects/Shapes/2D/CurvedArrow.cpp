@@ -59,11 +59,11 @@ void CurvedArrow::generatePoints() {
     std::vector<std::vector<glm::vec3>> head_pts = {
         {end_anchor, head_base + perp * h_half, head_base - perp * h_half, end_anchor}
     };
-    Polygon* head = new Polygon(head_pts);
-    head->showFill = true;
-    head->showStroke = false;
-    head->setFillOpacity(1.0f);
-    add(head);
+    // Polygon* head = new Polygon(head_pts);
+    // head->showFill = true;
+    // head->showStroke = false;
+    // head->setFillOpacity(1.0f);
+    // add(head);
 
     updateDimensions();
 }

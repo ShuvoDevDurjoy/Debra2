@@ -108,7 +108,7 @@ void Renderer::renderGraphObjectStroke(GraphObject* gObj, Camera* camera, float 
     gObj->stroke_shader->setMat4("projection", projection);
 
     gObj->stroke_shader->setFloat("uProgress", gObj->progress);
-    gObj->stroke_shader->setInt("vertexCount", (int)gObj->stroke_vertices.size());
+    gObj->stroke_shader->setInt("vertexCount", (int)gObj->stroke_current_points.size());
     gObj->stroke_shader->setVec3("objectColor", 0.67f, 0.67f, 0.67f);
     gObj->stroke_shader->setVec3("lightColor", 1.0f, 0.8f, 0.8f);
     gObj->stroke_shader->setVec3("lightPos", camPos.x, camPos.y, camPos.z);
@@ -116,7 +116,7 @@ void Renderer::renderGraphObjectStroke(GraphObject* gObj, Camera* camera, float 
     gObj->stroke_shader->setFloat("u_thickness", 1.0f);
     gObj->stroke_shader->setFloat("u_stroke_opacity", gObj->stroke_opacity);
     gObj->stroke_shader->setFloat("u_radius", 2.0f);
-    gObj->stroke_shader->setVec2("uViewportSize", (float)GraphApp::window_width, (float)GraphApp::window_height);
+    gObj->stroke_shader->setVec2("u_viewport_size", (float)GraphApp::window_width, (float)GraphApp::window_height);
     gObj->stroke_shader->setFloat("u_line_width", gObj->line_width);
     gObj->stroke_shader->setFloat("uv_anti_alias_width_pass", 1.0f);
     gObj->stroke_shader->setFloat("user_bezier_always", gObj->use_bezier_always ? 1.0f : 0.0f);
@@ -125,21 +125,18 @@ void Renderer::renderGraphObjectStroke(GraphObject* gObj, Camera* camera, float 
     gObj->stroke_shader->setFloat("uMiterLimit", gObj->miter_limit);
     gObj->stroke_shader->setInt("uStrokeJoinStyle", static_cast<int>(gObj->stroke_join_style));
 
-    glEnable(GL_STENCIL_TEST);
-    // Only write to pixels where stencil hasn't been touched yet (value 0)
-    glStencilFunc(GL_EQUAL, 0, 0xFF);
-    // When writing, mark pixels with value 1
-    glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
-
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
+    //enable stencil test for stroke rendering
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_ALWAYS, 1, 0xFF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+
     gObj->drawStroke(dt);
 
-    // Clear stencil for the next stroke (fast way: reset to 0)
-    glStencilMask(0xFF);
-    glClear(GL_STENCIL_BUFFER_BIT);
     glDisable(GL_STENCIL_TEST);
+    glDisable(GL_BLEND);
 }
 
 void Renderer::renderThreeDObjectFill(ThreeDObject* tObj, Camera* camera, float dt) {

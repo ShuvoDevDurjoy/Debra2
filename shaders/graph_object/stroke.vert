@@ -1,28 +1,24 @@
 #version 330 core
 
-// Interleaved StrokeVertex layout
-layout (location = 0) in vec3 aPosition;
-layout (location = 1) in vec3 aPrevPos;
-layout (location = 2) in vec3 aNextPos;
-layout (location = 3) in vec3 aColor;
-layout (location = 4) in float aCapMarker;
+// Current segment point (P0 / C0 / P1 depending on gl_VertexID % 3)
+layout(location = 0) in vec3 a_current;
+// Same point index, but from the previous segment's triplet
+layout(location = 1) in vec3 a_prev;
+// Same point index, but from the next segment's triplet
+layout(location = 2) in vec3 a_next;
 
-out VS_OUT {
-    vec3 position;
-    vec3 prevPos;
-    vec3 nextPos;
-    vec3 color;
-    float capMarker;
-} vs_out;
-
-flat out int vId;
+out vec3 v_current;
+out vec3 v_prev;
+out vec3 v_next;
 
 void main()
 {
-    vs_out.position  = aPosition;
-    vs_out.prevPos   = aPrevPos;
-    vs_out.nextPos   = aNextPos;
-    vs_out.color     = aColor;
-    vs_out.capMarker = aCapMarker;
-    vId = gl_VertexID;
+    v_current = a_current;
+    v_prev    = a_prev;
+    v_next    = a_next;
+
+    // gl_Position is unused by the geometry shader (it re-derives clip-space
+    // positions itself from the per-vertex attributes above), but it must be
+    // set to something for pipeline validity.
+    gl_Position = vec4(a_current, 1.0);
 }

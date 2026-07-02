@@ -1,185 +1,195 @@
 #version 330 core
 
-out vec4 FragColor;
+flat in vec2 f_P0;
+flat in vec2 f_C0;
+flat in vec2 f_P1;
+in vec2 v_fragPixelPos;
 
-// ── Uniforms ──
+uniform float u_line_width;
 uniform float u_stroke_opacity;
-uniform float uMiterLimit;
 
-// ── Interpolated from geometry shader ──
-in vec2  fragPos;
-in vec2  bezierP0;
-in vec2  bezierC1;
-in vec2  bezierC2;
-in vec2  bezierP1;
-in vec3  fragColor;
-in float fragProgress;
-in float uProgressOut;
-in float strokeWidth;
+out vec4 fragColor;
 
-in vec2  miterCut0;
-in vec2  miterCut1;
-in float isCap0;
-in float isCap1;
+// ---------------------------------------------------------------------------
+// Robust unsigned distance from `pos` to the quadratic Bezier p0,c0,p1.
+//
+// Design goals, in order:
+//   1. Never compute a meaningful quantity as the difference of two much
+//      larger near-equal numbers (catastrophic cancellation). This rules
+//      out both "shift-then-difference" coefficient construction AND
+//      closed-form cubic formulas (Cardano/trig), whose branch-selecting
+//      terms are themselves cancellation-prone for near-degenerate curves.
+//   2. Guarantee the true global minimum is found regardless of how
+//      non-uniformly B(t) is parametrized in arc length.
+//   3. Fixed, small, unrolled cost -- no data-dependent loop lengths.
+//
+// Method: bracket-and-bisect root isolation.
+//   - g(t) = |B(t)-pos|^2 is quartic; we need roots of its derivative,
+//     the CUBIC  F(t) = dot(B(t)-pos, B'(t)).
+//   - F(t)'s own turning points are roots of the QUADRATIC F'(t)=0,
+//     solved with the standard cancellation-safe quadratic formula.
+//   - Those turning points split [0,1] into up to 3 monotonic pieces of
+//     F(t); bisect each bracket for a sign change. Bisection only ever
+//     compares signs, so it cannot suffer the cancellation failure mode
+//     that broke the closed-form solve.
+//   - Evaluate g(t) at every candidate root plus both endpoints; the
+//     minimum of these is the answer.
+// ---------------------------------------------------------------------------
 
-// ── Signed distance to a line segment ──
-float sdSegment(vec2 p, vec2 a, vec2 b)
+#define BISECT_ITERS 14
+
+// F(t) = F0 + F1*t + F2*t^2 + F3*t^3, evaluated via Horner's method.
+float evalF(float t, float F0, float F1, float F2, float F3)
 {
-    vec2 pa = p - a, ba = b - a;
-    float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
-    return length(pa - ba * h);
+    return F0 + t * (F1 + t * (F2 + t * F3));
 }
 
-// ── Exact signed distance to quadratic Bezier (Iq's formula) ──
-float sdQuadraticBezier(vec2 pos, vec2 A, vec2 B, vec2 C)
+// Bisect for a root of F within [lo,hi], given F(lo)/F(hi) already known.
+// Assumes (but does not require) a sign change is present; if not, it
+// simply converges toward whichever side stays closer to zero, which is
+// harmless since the caller treats this purely as a candidate to test.
+float bisectRoot(float lo, float hi, float Flo, float Fhi,
+                  float F0, float F1, float F2, float F3)
 {
-    vec2 a = B - A;
-    vec2 b = A - 2.0 * B + C;
-    vec2 c = a * 2.0;
-    vec2 d = A - pos;
+    for (int i = 0; i < BISECT_ITERS; ++i)
+    {
+        float mid = 0.5 * (lo + hi);
+        float Fmid = evalF(mid, F0, F1, F2, F3);
+        if ((Fmid < 0.0) == (Flo < 0.0))
+        {
+            lo = mid; Flo = Fmid;
+        }
+        else
+        {
+            hi = mid; Fhi = Fmid;
+        }
+    }
+    return 0.5 * (lo + hi);
+}
 
-    float bb = dot(b, b);
-    if (bb < 1e-4)
-        return sdSegment(pos, A, C);
+float sdBezier(vec2 pos, vec2 p0, vec2 c0, vec2 p1)
+{
+    // Curve-shape coefficients from RAW control points only.
+    vec2 a = c0 - p0;
+    vec2 b = p0 - 2.0 * c0 + p1;
+    vec2 chord = p1 - p0;
 
-    float kk = 1.0 / bb;
-    float kx = kk * dot(a, b);
-    float ky = kk * (2.0 * dot(a, a) + dot(d, b)) / 3.0;
-    float kz = kk * dot(d, a);
+    // Scale-normalize using the curve's own geometry (never pos-dependent).
+    float curveExtent = max(max(abs(a.x), abs(a.y)), max(abs(b.x), abs(b.y)));
+    float chordLen = length(chord);
+    float scale = max(curveExtent, chordLen);
 
-    float p = ky - kx * kx;
-    float p3 = p * p * p;
-    float q = kx * (2.0 * kx * kx - 3.0 * ky) + kz;
-    float h = q * q + 4.0 * p3;
-    float res;
+    if (scale < 1e-6) return length(p0 - pos);
 
-    if (h >= 0.0) {
-        h = sqrt(h);
-        vec2 x = (vec2(h, -h) - q) / 2.0;
-        vec2 uv = sign(x) * pow(abs(x), vec2(1.0 / 3.0));
-        float t = clamp(uv.x + uv.y - kx, 0.0, 1.0);
-        res = dot(d + (c + b * t) * t, d + (c + b * t) * t);
-    } else {
-        float z = sqrt(-p);
-        float v = acos(clamp(q / (p * z * 2.0), -1.0, 1.0)) / 3.0;
-        float m = cos(v);
-        float n = sin(v) * 1.732050808;
-        vec3 t = clamp(vec3(m + m, -n - m, n - m) * z - kx, 0.0, 1.0);
-        res = min(dot(d + (c + b * t.x) * t.x, d + (c + b * t.x) * t.x),
-                  dot(d + (c + b * t.y) * t.y, d + (c + b * t.y) * t.y));
-        res = min(res, dot(d + (c + b * t.z) * t.z, d + (c + b * t.z) * t.z));
+    float inv_scale = 1.0 / scale;
+    vec2 aS = a * inv_scale;
+    vec2 bS = b * inv_scale;
+    vec2 cS = aS * 2.0;
+    vec2 dS = (p0 - pos) * inv_scale;
+
+    // Near-linear fallback: negligible curvature -> exact line distance.
+    // (Also guarantees F3 below is safely bounded away from 0, so the
+    // cubic-root machinery never has to deal with a near-zero leading
+    // coefficient.)
+    float bLen2 = dot(bS, bS);
+    if (bLen2 < 1e-10)
+    {
+        float chordLen2 = chordLen * chordLen;
+        float t = (chordLen2 < 1e-10) ? 0.0
+                    : clamp(dot(pos - p0, chord) / chordLen2, 0.0, 1.0);
+        return length(pos - (p0 + t * chord));
     }
 
-    return sqrt(res);
-}
+    // Cubic F(t) = dot(B(t)-pos, B'(t)) coefficients, ascending powers.
+    float F0 = dot(dS, cS);
+    float F1 = 2.0 * dot(dS, bS) + dot(cS, cS);
+    float F2 = 3.0 * dot(bS, cS);
+    float F3 = 2.0 * dot(bS, bS);   // > 0, guaranteed by bLen2 check above
 
-// ── Cubic Bezier SDF via 2-quadratic subdivision ──
-// Splits the cubic at t=0.5 using de Casteljau, degree-reduces each
-// half to a quadratic, and returns min distance of both.
-float sdCubicBezier(vec2 pos, vec2 p0, vec2 c1, vec2 c2, vec2 p1)
-{
-    // De Casteljau subdivision at t=0.5
-    vec2 q0 = (p0 + c1) * 0.5;
-    vec2 q1 = (c1 + c2) * 0.5;
-    vec2 q2 = (c2 + p1) * 0.5;
-    vec2 r0 = (q0 + q1) * 0.5;
-    vec2 r1 = (q1 + q2) * 0.5;
-    vec2 mid = (r0 + r1) * 0.5;  // point on curve at t=0.5
+    // Turning points of F(t): roots of F'(t) = F1 + 2 F2 t + 3 F3 t^2,
+    // i.e. of  A t^2 + B t + C = 0  with A=3F3 (>0), B=2F2, C=F1.
+    // Stable quadratic formula -- avoids cancellation between B and sqrt.
+    float A = 3.0 * F3;
+    float Bc = 2.0 * F2;
+    float Cc = F1;
+    float disc = Bc * Bc - 4.0 * A * Cc;
 
-    // Left half cubic: (p0, q0, r0, mid)
-    // Degree-reduce to quadratic: control = (-start + 3*c1 + 3*c2 - end) / 4
-    vec2 ctrl_left = (-p0 + 3.0 * q0 + 3.0 * r0 - mid) / 4.0;
+    // Always-valid candidates: both endpoints.
+    vec2 d0 = dS;                          // B(0)-pos, scaled
+    vec2 d1 = dS + cS + bS;                // B(1)-pos, scaled
+    float bestRes = min(dot(d0, d0), dot(d1, d1));
 
-    // Right half cubic: (mid, r1, q2, p1)
-    vec2 ctrl_right = (-mid + 3.0 * r1 + 3.0 * q2 - p1) / 4.0;
+    float F_at0 = F0;
+    float F_at1 = evalF(1.0, F0, F1, F2, F3);
 
-    float d1 = sdQuadraticBezier(pos, p0, ctrl_left, mid);
-    float d2 = sdQuadraticBezier(pos, mid, ctrl_right, p1);
+    if (disc < 0.0)
+    {
+        // F(t) is monotonic on [0,1]: at most one interior root.
+        if ((F_at0 < 0.0) != (F_at1 < 0.0))
+        {
+            float t = bisectRoot(0.0, 1.0, F_at0, F_at1, F0, F1, F2, F3);
+            vec2 qpos = dS + (cS + bS * t) * t;
+            bestRes = min(bestRes, dot(qpos, qpos));
+        }
+    }
+    else
+    {
+        float sq = sqrt(disc);
+        float q = -0.5 * (Bc + (Bc >= 0.0 ? sq : -sq));
+        float root1 = q / A;
+        float root2 = (abs(q) > 1e-12) ? Cc / q : root1;
+        float tc1 = clamp(min(root1, root2), 0.0, 1.0);
+        float tc2 = clamp(max(root1, root2), 0.0, 1.0);
 
-    return min(d1, d2);
+        float F_tc1 = evalF(tc1, F0, F1, F2, F3);
+        float F_tc2 = evalF(tc2, F0, F1, F2, F3);
+
+        // Sub-interval [0, tc1]
+        if ((F_at0 < 0.0) != (F_tc1 < 0.0))
+        {
+            float t = bisectRoot(0.0, tc1, F_at0, F_tc1, F0, F1, F2, F3);
+            vec2 qpos = dS + (cS + bS * t) * t;
+            bestRes = min(bestRes, dot(qpos, qpos));
+        }
+        // Sub-interval [tc1, tc2]
+        if ((F_tc1 < 0.0) != (F_tc2 < 0.0))
+        {
+            float t = bisectRoot(tc1, tc2, F_tc1, F_tc2, F0, F1, F2, F3);
+            vec2 qpos = dS + (cS + bS * t) * t;
+            bestRes = min(bestRes, dot(qpos, qpos));
+        }
+        // Sub-interval [tc2, 1]
+        if ((F_tc2 < 0.0) != (F_at1 < 0.0))
+        {
+            float t = bisectRoot(tc2, 1.0, F_tc2, F_at1, F0, F1, F2, F3);
+            vec2 qpos = dS + (cS + bS * t) * t;
+            bestRes = min(bestRes, dot(qpos, qpos));
+        }
+
+        // The turning points themselves are also cheap, safe candidates
+        // (covers cases where a bracket's sign test is right at the noise
+        // floor and gets skipped, but the extremum is still near tc1/tc2).
+        vec2 q1 = dS + (cS + bS * tc1) * tc1;
+        vec2 q2 = dS + (cS + bS * tc2) * tc2;
+        bestRes = min(bestRes, min(dot(q1, q1), dot(q2, q2)));
+    }
+
+    return sqrt(bestRes) * scale;
 }
 
 void main()
 {
-    // ── Progress-based animation clipping ──
-    float pAlpha = 1.0;
-    if (uProgressOut < 0.999) {
-        float edge = fragProgress - uProgressOut;
-        float w = fwidth(fragProgress);
-        pAlpha = 1.0 - smoothstep(-w, w, edge);
-        if (pAlpha <= 0.01) discard;
-    }
+    float dist = sdBezier(v_fragPixelPos, f_P0, f_C0, f_P1);
 
-    // ── SDF distance to the cubic Bezier curve ──
-    float d = sdCubicBezier(fragPos, bezierP0, bezierC1, bezierC2, bezierP1);
+    float halfWidth = u_line_width * 0.5;
 
-    // ── Miter extension at endpoints for sharp corners ──
-    // Uses cubic tangent directions: start tangent = C1-P0, end tangent = P1-C2
+    // Antialiased edge. Clamp aa: fwidth(dist) can spike right at the
+    // t=0/1 clamp boundary (slope discontinuity of the distance field
+    // there), which would otherwise over-widen the transition band.
+    float aa = fwidth(dist) * 0.75 + 1e-4;
+    aa = min(aa, halfWidth * 0.5);
 
-    // Start endpoint miter
-    vec2 startTan = bezierC1 - bezierP0;
-    float startTanLen = length(startTan);
-    if (startTanLen < 1e-6) {
-        startTan = bezierC2 - bezierP0;
-        startTanLen = length(startTan);
-    }
-    if (startTanLen > 1e-6 && isCap0 < 0.5) {
-        float cutLen0 = length(miterCut0);
-        float mLength0 = (cutLen0 < 1e-5) ? 100.0 : 1.0 / max(cutLen0 * 0.5, 0.01);
-        if (mLength0 <= uMiterLimit) {
-            vec2 T0 = startTan / startTanLen;
-            vec2 N0 = vec2(-T0.y, T0.x);
-            if (dot(fragPos - bezierP0, T0) < 0.0) {
-                d = min(d, abs(dot(fragPos - bezierP0, N0)));
-            }
-        }
-    }
+    float coverage = 1.0 - smoothstep(halfWidth - aa, halfWidth + aa, dist);
 
-    // End endpoint miter
-    vec2 endTan = bezierP1 - bezierC2;
-    float endTanLen = length(endTan);
-    if (endTanLen < 1e-6) {
-        endTan = bezierP1 - bezierC1;
-        endTanLen = length(endTan);
-    }
-    if (endTanLen > 1e-6 && isCap1 < 0.5) {
-        float cutLen1 = length(miterCut1);
-        float mLength1 = (cutLen1 < 1e-5) ? 100.0 : 1.0 / max(cutLen1 * 0.5, 0.01);
-        if (mLength1 <= uMiterLimit) {
-            vec2 T1 = endTan / endTanLen;
-            vec2 N1 = vec2(-T1.y, T1.x);
-            if (dot(fragPos - bezierP1, T1) > 0.0) {
-                d = min(d, abs(dot(fragPos - bezierP1, N1)));
-            }
-        }
-    }
-
-    if (isCap0 < 0.5) {
-        vec2 cutN0 = miterCut0;
-        float cutLen0 = length(cutN0);
-        if (cutLen0 > 1e-5) {
-            cutN0 /= cutLen0;
-            if (dot(fragPos - bezierP0, cutN0) < -0.001) discard;
-        }
-    }
-
-    if (isCap1 < 0.5) {
-        vec2 cutN1 = miterCut1;
-        float cutLen1 = length(cutN1);
-        if (cutLen1 > 1e-5) {
-            cutN1 /= cutLen1;
-            if (dot(fragPos - bezierP1, cutN1) > 0.001) discard;
-        }
-    }
-
-    // ── Anti-aliased stroke edge ──
-    float radius = strokeWidth;
-    float aaWidth = fwidth(d);
-    float alpha = smoothstep(radius + aaWidth, radius - aaWidth, d);
-
-    alpha *= u_stroke_opacity * pAlpha;
-
-    if (alpha <= 0.005) discard;
-
-    FragColor = vec4(fragColor, alpha);
+    fragColor = vec4(1.0, 1.0, 1.0, coverage * u_stroke_opacity);
 }

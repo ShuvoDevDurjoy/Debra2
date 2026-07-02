@@ -119,7 +119,7 @@ void Scene::add(GraphMathObject *graph) { graph->on_added_to_scene(this); }
 
 // --- Policy Implementations ---
 
-void ICameraAnimatable::play(CameraAnimation* camera_animation, float start_time, float duration) {
+void ICameraAnimatable::play_cm(CameraAnimation* camera_animation, float start_time, float duration) {
     Scene* scene = dynamic_cast<Scene*>(this);
     if (!scene) return;
     

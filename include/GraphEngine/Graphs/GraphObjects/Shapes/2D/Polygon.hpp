@@ -6,10 +6,10 @@
 
 class Polygon: public GraphObject{
 public: 
-    std::vector<std::vector<glm::vec3>> p_points;
+    std::vector<std::vector<std::vector<glm::vec3>>> p_points;
 
 public: 
-    Polygon(std::vector<std::vector<glm::vec3>>& p_points, bool make_smooth = false){
+    Polygon(std::vector<std::vector<std::vector<glm::vec3>>>& p_points, bool make_smooth = false){
         this->p_points = p_points;
         if(make_smooth)
             makeSmooth();
@@ -17,11 +17,20 @@ public:
     }
 
     void generatePoints() override{
-        for(auto &p_p: p_points){
-            if(p_p.size() < 2) continue;
-            start_bezier_path(p_p[0]);
-            for (size_t i = 1; i < p_p.size(); ++i){
-                add_line_to(p_p[i]);
+        for(auto &sub_path: p_points){
+            for(auto &path: sub_path){
+                if(path.size() == 1){
+                    add_line_to(path[0]);
+                }
+                else if(path.size() == 2){
+                    add_quadratic_bezier_curve_to(path[0], path[1]);
+                }
+                else if(path.size() == 3){
+                    add_quadratic_bezier_curve(path[0], path[1], path[2]);
+                }
+                else if(path.size() == 4){
+                    add_cubic_segment(path[0], path[1], path[2], path[3]);
+                }
             }
         }
     }

@@ -20,13 +20,31 @@
 #include <GraphEngine/Utils/intersection_helper.hpp>
 #include <GraphEngine/Graphs/GraphObjects/GraphMathObject.hpp>
 
+#include <GraphEngine/Math/Points3D.hpp>
+
 using Point2D = std::pair<float, float>;
 using Polygonn = std::vector<std::vector<Point2D>>;
 
 class GraphApp;
 
+class Bezier;
+
 class GraphObject : public GraphMathObject
 {
+
+public:
+    std::vector<glm::vec3> stroke_prev_points, stroke_next_points, stroke_current_points;
+
+private:
+    Bezier bezier;
+    glm::vec3 current_end = glm::vec3(0, 0, 0);
+
+    void add(std::vector<glm::vec3> &pts, BezierSegment seg){
+        pts.push_back(seg.first());
+        pts.push_back(seg.control());
+        pts.push_back(seg.last());
+    }
+
 public:
     std::pair<float, float> range = {-1, 1};
     int resolution = 500;
@@ -164,10 +182,11 @@ public:
     void become(GraphMathObject *target) override;
 
     void interpolateColor(int);
-
+    
     void start_bezier_path(glm::vec3 start_point) override;
     void add_cubic_bezier_curve_to(glm::vec3 control1, glm::vec3 control2, glm::vec3 end_anchor) override;
     void add_quadratic_bezier_curve_to(glm::vec3 control, glm::vec3 end_anchor) override;
+    void add_quadratic_bezier_curve(glm::vec3 start_anchor, glm::vec3 control, glm::vec3 end_anchor);
     void add_cubic_segment(glm::vec3 p0, glm::vec3 c1, glm::vec3 c2, glm::vec3 p1);
     void add_line_to(glm::vec3 end_anchor) override;
     void close_path();
