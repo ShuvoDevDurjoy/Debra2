@@ -1,0 +1,8 @@
+/build
+/Miniconda3-latest-Linux-x86_64.sh
+/manim
+/tests
+/docs
+./test_phase1
+./test_phase1_asan
+./test_phase1_bin
